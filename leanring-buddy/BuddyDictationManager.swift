@@ -262,7 +262,10 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
     }
 
-    private let transcriptionProvider: any BuddyTranscriptionProvider
+    private var transcriptionProvider: any BuddyTranscriptionProvider
+    /// Fingerprint of the settings the current provider was built from, so a
+    /// change in Settings → Voice Input takes effect on the next key press.
+    private var transcriptionProviderConfigurationFingerprint: String
     private let audioEngine = AVAudioEngine()
     private var activeTranscriptionSession: (any BuddyStreamingTranscriptionSession)?
     private var activeStartSource: BuddyDictationStartSource?
@@ -283,8 +286,20 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     override init() {
         let transcriptionProvider = BuddyTranscriptionProviderFactory.makeDefaultProvider()
         self.transcriptionProvider = transcriptionProvider
+        self.transcriptionProviderConfigurationFingerprint = BuddyTranscriptionProviderFactory.currentConfigurationFingerprint()
         self.transcriptionProviderDisplayName = transcriptionProvider.displayName
         super.init()
+    }
+
+    /// Rebuilds the speech-to-text provider if the user changed its settings.
+    func refreshTranscriptionProviderIfSettingsChanged() {
+        let latestConfigurationFingerprint = BuddyTranscriptionProviderFactory.currentConfigurationFingerprint()
+        guard latestConfigurationFingerprint != transcriptionProviderConfigurationFingerprint else { return }
+        guard !isDictationInProgress else { return }
+
+        transcriptionProvider = BuddyTranscriptionProviderFactory.makeDefaultProvider()
+        transcriptionProviderConfigurationFingerprint = latestConfigurationFingerprint
+        transcriptionProviderDisplayName = transcriptionProvider.displayName
     }
 
     func updateContextualKeyterms(_ contextualKeyterms: [String]) {
@@ -382,6 +397,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         shouldAutomaticallySubmitFinalDraftOnStop: Bool
     ) async {
         guard !isDictationInProgress else { return }
+
+        refreshTranscriptionProviderIfSettingsChanged()
 
         print("🎙️ BuddyDictationManager: start requested (\(startSource))")
 
@@ -651,20 +668,15 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     private func buildTranscriptionKeyterms() -> [String] {
         let baseKeyterms = [
-            "makesomething",
-            "Learning Buddy",
-            "Codex",
+            "Clicky",
             "Claude",
-            "Anthropic",
-            "OpenAI",
-            "SwiftUI",
+            "ChatGPT",
             "Xcode",
-            "Vercel",
-            "Next.js",
             "localhost"
         ]
+        let customDictionaryKeyterms = ClickySettings.shared.customDictionaryWords
 
-        let combinedKeyterms = baseKeyterms + contextualKeyterms
+        let combinedKeyterms = baseKeyterms + customDictionaryKeyterms + contextualKeyterms
         var uniqueNormalizedKeyterms = Set<String>()
         var orderedKeyterms: [String] = []
 

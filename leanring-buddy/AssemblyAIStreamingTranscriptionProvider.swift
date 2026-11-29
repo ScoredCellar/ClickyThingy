@@ -17,21 +17,46 @@ struct AssemblyAIStreamingTranscriptionProviderError: LocalizedError {
 }
 
 final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider {
-    /// URL for the Cloudflare Worker endpoint that returns a short-lived
-    /// AssemblyAI streaming token. The real API key never leaves the server.
-    private static let tokenProxyURL = "https://your-worker-name.your-subdomain.workers.dev/transcribe-token"
+    /// Where the short-lived websocket token comes from.
+    enum TemporaryTokenSource {
+        /// The user's own AssemblyAI key, kept in the Keychain. The key is only
+        /// used to mint a 480-second token; the websocket itself uses the token.
+        case directAPIKey(String)
+        /// The Clicky Cloudflare Worker's `/transcribe-token` route, which holds the key server-side.
+        case clickyWorker(tokenEndpointURL: URL, accessToken: String?)
+    }
 
-    let displayName = "AssemblyAI"
+    private static let directTokenEndpointURL = URL(string: "https://streaming.assemblyai.com/v3/token?expires_in_seconds=480")!
+
+    let displayName: String
     let requiresSpeechRecognitionPermission = false
 
-    var isConfigured: Bool { true }
-    var unavailableExplanation: String? { nil }
+    private let temporaryTokenSource: TemporaryTokenSource?
+    /// Empty means AssemblyAI's default streaming model.
+    private let speechModelIdentifier: String
+    private let languageCode: String?
 
-    /// Single long-lived URLSession shared across all streaming sessions.
-    /// Creating and invalidating a URLSession per session corrupts the OS
-    /// connection pool and causes "Socket is not connected" errors after
-    /// a few rapid reconnections to the same host.
-    private let sharedWebSocketURLSession = URLSession(configuration: .default)
+    var isConfigured: Bool { temporaryTokenSource != nil }
+    var unavailableExplanation: String? {
+        isConfigured ? nil : "AssemblyAI isn't set up. Add your AssemblyAI key (or Clicky Worker URL) in Clicky Settings → Voice Input."
+    }
+
+    /// Single long-lived URLSession shared across all streaming sessions and
+    /// provider instances. Creating and invalidating a URLSession per session
+    /// corrupts the OS connection pool and causes "Socket is not connected"
+    /// errors after a few rapid reconnections to the same host.
+    private static let sharedWebSocketURLSession = URLSession(configuration: .default)
+
+    init(temporaryTokenSource: TemporaryTokenSource?, speechModelIdentifier: String, languageCode: String?) {
+        self.temporaryTokenSource = temporaryTokenSource
+        self.speechModelIdentifier = speechModelIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.languageCode = languageCode
+        if case .clickyWorker = temporaryTokenSource {
+            self.displayName = "AssemblyAI (via Clicky Worker)"
+        } else {
+            self.displayName = "AssemblyAI"
+        }
+    }
 
     func startStreamingSession(
         keyterms: [String],
@@ -39,15 +64,23 @@ final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
     ) async throws -> any BuddyStreamingTranscriptionSession {
-        // Fetch a fresh temporary token from the proxy before each session
-        let temporaryToken = try await fetchTemporaryToken()
-        print("🎙️ AssemblyAI: fetched temporary token (\(temporaryToken.prefix(20))...)")
+        guard let temporaryTokenSource else {
+            throw AssemblyAIStreamingTranscriptionProviderError(
+                message: unavailableExplanation ?? "AssemblyAI isn't set up."
+            )
+        }
+
+        // Fetch a fresh temporary token before each session
+        let temporaryToken = try await fetchTemporaryToken(from: temporaryTokenSource)
+        print("🎙️ AssemblyAI: fetched temporary token (\(temporaryToken.prefix(8))...)")
 
         let session = AssemblyAIStreamingTranscriptionSession(
             apiKey: nil,
             temporaryToken: temporaryToken,
-            urlSession: sharedWebSocketURLSession,
+            urlSession: Self.sharedWebSocketURLSession,
             keyterms: keyterms,
+            speechModelIdentifier: speechModelIdentifier,
+            languageCode: languageCode,
             onTranscriptUpdate: onTranscriptUpdate,
             onFinalTranscriptReady: onFinalTranscriptReady,
             onError: onError
@@ -57,10 +90,23 @@ final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider
         return session
     }
 
-    /// Calls the Cloudflare Worker to get a short-lived AssemblyAI token.
-    private func fetchTemporaryToken() async throws -> String {
-        var request = URLRequest(url: URL(string: Self.tokenProxyURL)!)
-        request.httpMethod = "POST"
+    /// Gets a short-lived AssemblyAI streaming token, either directly with
+    /// the user's key or from the Clicky Worker proxy.
+    private func fetchTemporaryToken(from temporaryTokenSource: TemporaryTokenSource) async throws -> String {
+        var request: URLRequest
+        switch temporaryTokenSource {
+        case .directAPIKey(let apiKey):
+            request = URLRequest(url: Self.directTokenEndpointURL)
+            request.httpMethod = "GET"
+            request.setValue(apiKey, forHTTPHeaderField: "Authorization")
+        case .clickyWorker(let tokenEndpointURL, let accessToken):
+            request = URLRequest(url: tokenEndpointURL)
+            request.httpMethod = "POST"
+            if let accessToken, !accessToken.isEmpty {
+                request.setValue(accessToken, forHTTPHeaderField: "X-Clicky-Token")
+            }
+        }
+        request.timeoutInterval = 15
 
         let (data, response) = try await URLSession.shared.data(for: request)
 
@@ -76,7 +122,7 @@ final class AssemblyAIStreamingTranscriptionProvider: BuddyTranscriptionProvider
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let token = json["token"] as? String else {
             throw AssemblyAIStreamingTranscriptionProviderError(
-                message: "Invalid token response from proxy."
+                message: "Invalid AssemblyAI token response."
             )
         }
 
@@ -117,6 +163,8 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
     private let apiKey: String?
     private let temporaryToken: String?
     private let keyterms: [String]
+    private let speechModelIdentifier: String
+    private let languageCode: String?
     private let onTranscriptUpdate: (String) -> Void
     private let onFinalTranscriptReady: (String) -> Void
     private let onError: (Error) -> Void
@@ -142,6 +190,8 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
         temporaryToken: String?,
         urlSession: URLSession,
         keyterms: [String],
+        speechModelIdentifier: String,
+        languageCode: String?,
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
@@ -150,6 +200,8 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
         self.temporaryToken = temporaryToken
         self.urlSession = urlSession
         self.keyterms = keyterms
+        self.speechModelIdentifier = speechModelIdentifier
+        self.languageCode = languageCode
         self.onTranscriptUpdate = onTranscriptUpdate
         self.onFinalTranscriptReady = onFinalTranscriptReady
         self.onError = onError
@@ -158,7 +210,9 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
     func open() async throws {
         let websocketURL = try Self.makeWebsocketURL(
             temporaryToken: temporaryToken,
-            keyterms: keyterms
+            keyterms: keyterms,
+            speechModelIdentifier: speechModelIdentifier,
+            languageCode: languageCode
         )
 
         var websocketRequest = URLRequest(url: websocketURL)
@@ -436,7 +490,9 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
 
     private static func makeWebsocketURL(
         temporaryToken: String?,
-        keyterms: [String]
+        keyterms: [String],
+        speechModelIdentifier: String,
+        languageCode: String?
     ) throws -> URL {
         guard var websocketURLComponents = URLComponents(string: websocketBaseURLString) else {
             throw AssemblyAIStreamingTranscriptionProviderError(
@@ -447,9 +503,21 @@ private final class AssemblyAIStreamingTranscriptionSession: NSObject, BuddyStre
         var queryItems = [
             URLQueryItem(name: "sample_rate", value: "16000"),
             URLQueryItem(name: "encoding", value: "pcm_s16le"),
-            URLQueryItem(name: "format_turns", value: "true"),
-            URLQueryItem(name: "speech_model", value: "u3-rt-pro")
+            URLQueryItem(name: "format_turns", value: "true")
         ]
+
+        // Leaving speech_model out uses AssemblyAI's current default model,
+        // which keeps working when they rename models.
+        if !speechModelIdentifier.isEmpty {
+            queryItems.append(URLQueryItem(name: "speech_model", value: speechModelIdentifier))
+        }
+
+        // Steer recognition toward the user's language. English is the default already.
+        if let languageCode, languageCode != "en",
+           let languageCodesData = try? JSONSerialization.data(withJSONObject: [languageCode]),
+           let languageCodesJSONString = String(data: languageCodesData, encoding: .utf8) {
+            queryItems.append(URLQueryItem(name: "language_codes", value: languageCodesJSONString))
+        }
 
         let normalizedKeyterms = keyterms
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

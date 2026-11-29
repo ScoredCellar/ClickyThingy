@@ -23,29 +23,39 @@ final class AppleSpeechTranscriptionProvider: BuddyTranscriptionProvider {
     let isConfigured = true
     let unavailableExplanation: String? = nil
 
+    /// ISO language code from Settings, or nil to follow the Mac's language.
+    private let languageCode: String?
+
+    init(languageCode: String? = nil) {
+        self.languageCode = languageCode
+    }
+
     func startStreamingSession(
         keyterms: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
     ) async throws -> any BuddyStreamingTranscriptionSession {
-        guard let speechRecognizer = Self.makeBestAvailableSpeechRecognizer() else {
+        guard let speechRecognizer = Self.makeBestAvailableSpeechRecognizer(languageCode: languageCode) else {
             throw AppleSpeechTranscriptionProviderError(message: "dictation is not available on this mac.")
         }
 
         return try AppleSpeechTranscriptionSession(
             speechRecognizer: speechRecognizer,
+            contextualStrings: keyterms,
             onTranscriptUpdate: onTranscriptUpdate,
             onFinalTranscriptReady: onFinalTranscriptReady,
             onError: onError
         )
     }
 
-    private static func makeBestAvailableSpeechRecognizer() -> SFSpeechRecognizer? {
-        let preferredLocales = [
-            Locale.autoupdatingCurrent,
-            Locale(identifier: "en-US")
-        ]
+    private static func makeBestAvailableSpeechRecognizer(languageCode: String?) -> SFSpeechRecognizer? {
+        var preferredLocales: [Locale] = []
+        if let languageCode {
+            preferredLocales.append(Locale(identifier: languageCode))
+        }
+        preferredLocales.append(Locale.autoupdatingCurrent)
+        preferredLocales.append(Locale(identifier: "en-US"))
 
         for preferredLocale in preferredLocales {
             if let speechRecognizer = SFSpeechRecognizer(locale: preferredLocale) {
@@ -72,6 +82,7 @@ private final class AppleSpeechTranscriptionSession: NSObject, BuddyStreamingTra
 
     init(
         speechRecognizer: SFSpeechRecognizer,
+        contextualStrings: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
@@ -86,6 +97,8 @@ private final class AppleSpeechTranscriptionSession: NSObject, BuddyStreamingTra
         recognitionRequest.shouldReportPartialResults = true
         recognitionRequest.taskHint = .dictation
         recognitionRequest.addsPunctuation = true
+        // Custom dictionary words and app names help Apple's recognizer spell them right.
+        recognitionRequest.contextualStrings = Array(contextualStrings.prefix(100))
 
         if speechRecognizer.supportsOnDeviceRecognition {
             recognitionRequest.requiresOnDeviceRecognition = true

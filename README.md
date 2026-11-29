@@ -1,3 +1,45 @@
+# Clicky (bring-your-own-AI edition)
+
+This branch upgrades the open-source Clicky toward feature parity with HeyClicky, and lets it run on **any AI** — Claude, OpenAI, Google Gemini, OpenRouter, xAI, Groq, Mistral, a local model in Ollama or LM Studio, or any OpenAI- or Anthropic-compatible URL. No Cloudflare Worker is required anymore: paste a key in Settings and go. (The Worker still works if you prefer keeping keys off your Mac.)
+
+## What it can do
+
+| Feature | How to use it |
+|---|---|
+| Talk about your screen | Hold **ctrl + option**, speak, release. Replies are spoken sentence by sentence as they're written, with captions. |
+| Type instead | **Double-tap control** anywhere, or use the Chat tab in the Clicky window. Drop PDFs, documents or images on the box to ask about them. |
+| Pointing | The blue buddy flies to the button or menu it's talking about. |
+| Drawing on screen | Clicky circles, arrows, boxes and underlines things in a hand-drawn style. |
+| Point things out yourself | While holding the talk keys, drag the mouse to circle or underline something; the marks are added to the screenshot. |
+| Walkthroughs | "Walk me through exporting this video" — one step at a time; it advances when you click the ring (up to 15 steps). |
+| Next-step suggestions | Clickable follow-up pills after answers. |
+| Edit text in place | Select text anywhere and say "make this shorter" / "translate this"; or "reply to this email" to have it typed for you. |
+| Dictation | Hold **fn + control** to dictate into any app, with AI cleanup and a custom dictionary. |
+| Agents | Say "agent, compare the three best budget mechanical keyboards" (or let Clicky delegate). Agents search the web, read pages, write files, run commands (with permission), use your connectors, and report back with a notification. |
+| Drive (computer control) | "Fill this form out for me" — with your permission, Clicky operates the mouse and keyboard. Move the mouse or press **esc** to take over. |
+| Routines | "Every weekday at 8:30, summarize the top AI news" — scheduled agent runs. Pause after 3 failures. |
+| Connectors | Add MCP servers (local command or URL + token) so agents can use your apps. |
+| Memory | Remembers stated preferences (PROFILE.md) and recent activity (VOLATILE.md) as editable text. Screenshots are never stored. |
+| Voices | Free built-in Mac voices, ElevenLabs, or OpenAI-compatible speech; speed 0.5x–1.5x. |
+| Speech recognition | Apple Speech (free, on-device), AssemblyAI streaming, or OpenAI-compatible (OpenAI, Groq Whisper, local Whisper). Language picker. |
+
+Not included (they can't come from a repo): Windows (the Mac app is native Swift), HeyClicky accounts/billing, their Chrome extension, and 3D models.
+
+## Setup (about 5 minutes)
+
+1. Open `leanring-buddy.xcodeproj` in Xcode 26 or newer (the project uses Swift's default-MainActor setting), choose your signing team under Signing & Capabilities, and press **Cmd + R**.
+2. Click the menu bar icon, grant Microphone, Accessibility, Screen Recording and Screen Content, then press **Start**.
+3. In the Clicky window → **Settings → AI model**, pick a provider, paste your API key, press **Fetch models** / **Test connection**. For agents, a stronger model (e.g. Claude Opus) works best.
+4. Optional: pick a voice and speech recognition provider (the free Mac options work out of the box), add a Brave Search key for agents, and add connectors.
+
+Using a local model: install Ollama, `ollama pull` a vision-capable model, choose **Ollama (local, free)**, press **Fetch models**, and pick it.
+
+Using the Cloudflare Worker instead of local keys: deploy `worker/` as described below, optionally `npx wrangler secret put CLICKY_ACCESS_TOKEN`, then set the Worker URL and token under **Settings → Clicky Worker** and choose "Clicky Worker" as the provider.
+
+Privacy: analytics are now **off by default** (opt in under Settings → Privacy) and never include what you say. Keys live in the Keychain; memory, routines and agent files stay in `~/Library/Application Support/Clicky` and `~/Documents/Clicky Agents`.
+
+---
+
 ## Get HeyClicky for Mac and Windows
 
 The official app is **[HeyClicky](https://www.heyclicky.com/)**, an AI buddy for Mac and Windows, made by me and the team.

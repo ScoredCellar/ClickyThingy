@@ -13,7 +13,13 @@ enum ClickyAnalytics {
 
     // MARK: - Setup
 
+    /// Analytics are opt-in (Settings → Privacy). Until PostHog is set up,
+    /// every capture call below is a no-op inside the SDK.
     static func configure() {
+        guard ClickySettings.shared.isAnonymousAnalyticsEnabled else {
+            print("📊 Analytics: off (opt in under Settings → Privacy)")
+            return
+        }
         let config = PostHogConfig(
             apiKey: "phc_xcQPygmhTMzzYh8wNW92CCwoXmnzqyChAixh8zgpqC3C",
             host: "https://us.i.posthog.com"
@@ -81,16 +87,16 @@ enum ClickyAnalytics {
 
     /// Transcription completed and the user's message is being sent to the AI.
     static func trackUserMessageSent(transcript: String) {
+        // Only the length is sent — never what the user said.
         PostHogSDK.shared.capture("user_message_sent", properties: [
-            "transcript": transcript,
             "character_count": transcript.count
         ])
     }
 
     /// Claude responded and the response is being spoken via TTS.
     static func trackAIResponseReceived(response: String) {
+        // Only the length is sent — never the reply itself.
         PostHogSDK.shared.capture("ai_response_received", properties: [
-            "response": response,
             "character_count": response.count
         ])
     }
@@ -98,9 +104,7 @@ enum ClickyAnalytics {
     /// Claude's response included a [POINT:x,y:label] coordinate tag,
     /// so the buddy is flying to point at a UI element.
     static func trackElementPointed(elementLabel: String?) {
-        PostHogSDK.shared.capture("element_pointed", properties: [
-            "element_label": elementLabel ?? "unknown"
-        ])
+        PostHogSDK.shared.capture("element_pointed")
     }
 
     // MARK: - Errors

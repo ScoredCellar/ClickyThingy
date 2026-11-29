@@ -11,12 +11,19 @@ import AppKit
 import AVFoundation
 import SwiftUI
 
-class OverlayWindow: NSWindow {
+/// Full-screen transparent panel. It's a non-activating NSPanel (not a plain
+/// NSWindow) so that when it briefly accepts mouse events — while the user
+/// sketches on screen during push-to-talk — clicking it never activates
+/// Clicky or steals focus from the app the user is working in.
+class OverlayWindow: NSPanel {
+    /// Set while the user is sketching; receives mouse positions in global AppKit coordinates.
+    var sketchMouseEventHandler: ((NSEvent.EventType, CGPoint) -> Void)?
+
     init(screen: NSScreen) {
         // Create window covering entire screen
         super.init(
             contentRect: screen.frame,
-            styleMask: .borderless,
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
@@ -47,6 +54,19 @@ class OverlayWindow: NSWindow {
         return false
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        if let sketchMouseEventHandler {
+            switch event.type {
+            case .leftMouseDown, .leftMouseDragged, .leftMouseUp:
+                sketchMouseEventHandler(event.type, NSEvent.mouseLocation)
+                return
+            default:
+                break
+            }
+        }
+        super.sendEvent(event)
+    }
+
     override var canBecomeMain: Bool {
         return false
     }
@@ -72,6 +92,13 @@ struct Triangle: Shape {
 
 // PreferenceKey for tracking bubble size
 struct SizePreferenceKey: PreferenceKey {
+    static var defaultValue: CGSize = .zero
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
+    }
+}
+
+struct CaptionBubbleSizePreferenceKey: PreferenceKey {
     static var defaultValue: CGSize = .zero
     static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
         value = nextValue()
@@ -143,6 +170,7 @@ struct BlueCursorView: View {
     @State private var navigationBubbleText: String = ""
     @State private var navigationBubbleOpacity: Double = 0.0
     @State private var navigationBubbleSize: CGSize = .zero
+    @State private var captionBubbleSize: CGSize = .zero
 
     /// The cursor position at the moment navigation started, used to detect
     /// if the user moves the cursor enough to cancel the navigation.
@@ -185,6 +213,17 @@ struct BlueCursorView: View {
         ZStack {
             // Nearly transparent background (helps with compositing)
             Color.black.opacity(0.001)
+
+            // Drawings Clicky makes on screen (circles, arrows, boxes,
+            // walkthrough target rings) and the user's own sketch strokes.
+            ScreenAnnotationLayerView(
+                screenFrame: screenFrame,
+                annotations: companionManager.activeScreenAnnotations,
+                userSketchStrokes: companionManager.userSketchStrokes
+            )
+
+            // Live captions of what Clicky is saying, under the buddy.
+            captionBubbleView
 
             // Welcome speech bubble (first launch only)
             if isCursorOnThisScreen && showWelcome && !welcomeText.isEmpty {
@@ -373,6 +412,13 @@ struct BlueCursorView: View {
             // that position so it points at the element.
             guard let screenLocation = newLocation,
                   let displayFrame = companionManager.detectedElementDisplayFrame else {
+                // The target was cleared from outside (walkthrough ended or the
+                // user started a new question) while the buddy was still
+                // parked on it — fly home.
+                if newLocation == nil && buddyNavigationMode == .pointingAtTarget {
+                    navigationBubbleOpacity = 0.0
+                    startFlyingBackToCursor()
+                }
                 return
             }
 
@@ -383,6 +429,47 @@ struct BlueCursorView: View {
             }
 
             startNavigatingToElement(screenLocation: screenLocation)
+        }
+    }
+
+    /// Live captions of what Clicky is saying, shown under the buddy.
+    /// Kept separate from `body` so the main view stays easy to type-check.
+    @ViewBuilder
+    private var captionBubbleView: some View {
+        if isCursorOnThisScreen
+            && buddyNavigationMode == .followingCursor
+            && !companionManager.captionText.isEmpty {
+            Text(companionManager.captionText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: 320, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black.opacity(0.78))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(DS.Colors.overlayCursorBlue.opacity(0.6), lineWidth: 1)
+                        )
+                )
+                .overlay(
+                    GeometryReader { geo in
+                        Color.clear
+                            .preference(key: CaptionBubbleSizePreferenceKey.self, value: geo.size)
+                    }
+                )
+                .position(
+                    x: cursorPosition.x + 12 + (captionBubbleSize.width / 2),
+                    y: cursorPosition.y + 22 + (captionBubbleSize.height / 2)
+                )
+                .animation(.spring(response: 0.2, dampingFraction: 0.6, blendDuration: 0), value: cursorPosition)
+                .onPreferenceChange(CaptionBubbleSizePreferenceKey.self) { newSize in
+                    captionBubbleSize = newSize
+                }
+                .allowsHitTesting(false)
         }
     }
 
@@ -591,6 +678,9 @@ struct BlueCursorView: View {
             // All characters streamed — hold for 3 seconds, then fly back
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
                 guard self.buddyNavigationMode == .pointingAtTarget else { return }
+                // During a walkthrough the buddy stays parked on the target
+                // until the user clicks it (or the walkthrough ends).
+                guard !self.companionManager.isWalkthroughActive else { return }
                 self.navigationBubbleOpacity = 0.0
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
                     guard self.buddyNavigationMode == .pointingAtTarget else { return }
@@ -804,6 +894,15 @@ class OverlayWindowManager {
 
             overlayWindows.append(window)
             window.orderFrontRegardless()
+        }
+    }
+
+    /// While the user holds push-to-talk, the overlay briefly accepts mouse
+    /// events so they can circle or underline things to point at them.
+    func setSketchModeEnabled(_ isSketchModeEnabled: Bool, sketchMouseEventHandler: ((NSEvent.EventType, CGPoint) -> Void)?) {
+        for window in overlayWindows {
+            window.sketchMouseEventHandler = isSketchModeEnabled ? sketchMouseEventHandler : nil
+            window.ignoresMouseEvents = !isSketchModeEnabled
         }
     }
 

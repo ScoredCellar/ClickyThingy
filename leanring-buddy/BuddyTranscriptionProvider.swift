@@ -29,72 +29,84 @@ protocol BuddyTranscriptionProvider {
     ) async throws -> any BuddyStreamingTranscriptionSession
 }
 
+/// Builds the speech-to-text provider the user picked in Settings → Voice Input.
+/// Falls back to on-device Apple Speech whenever the chosen cloud provider
+/// is missing a key, so push-to-talk always works.
 enum BuddyTranscriptionProviderFactory {
-    private enum PreferredProvider: String {
-        case assemblyAI = "assemblyai"
-        case openAI = "openai"
-        case appleSpeech = "apple"
-    }
-
     static func makeDefaultProvider() -> any BuddyTranscriptionProvider {
-        let provider = resolveProvider()
+        let provider = resolveProviderFromSettings()
         print("🎙️ Transcription: using \(provider.displayName)")
         return provider
     }
 
-    private static func resolveProvider() -> any BuddyTranscriptionProvider {
-        let preferredProviderRawValue = AppBundleConfiguration
-            .stringValue(forKey: "VoiceTranscriptionProvider")?
-            .lowercased()
-        let preferredProvider = preferredProviderRawValue.flatMap(PreferredProvider.init(rawValue:))
+    /// A string that changes whenever any setting that affects the provider
+    /// changes, so the dictation manager knows when to rebuild it.
+    static func currentConfigurationFingerprint() -> String {
+        let settings = ClickySettings.shared
+        return [
+            settings.speechInputProvider,
+            settings.assemblyAISpeechModel,
+            settings.openAITranscriptionBaseURL,
+            settings.openAITranscriptionModel,
+            settings.spokenLanguageCode,
+            settings.clickyWorkerBaseURL,
+            KeychainStore.hasSecret(forAccount: KeychainAccounts.assemblyAIAPIKey) ? "aai-key" : "no-aai-key",
+            KeychainStore.hasSecret(forAccount: KeychainAccounts.openAITranscriptionAPIKey) ? "oai-key" : "no-oai-key"
+        ].joined(separator: "|")
+    }
 
-        let assemblyAIProvider = AssemblyAIStreamingTranscriptionProvider()
-        let openAIProvider = OpenAIAudioTranscriptionProvider()
+    private static func resolveProviderFromSettings() -> any BuddyTranscriptionProvider {
+        let settings = ClickySettings.shared
+        let languageCode = settings.explicitSpokenLanguageCode
 
-        if preferredProvider == .appleSpeech {
-            return AppleSpeechTranscriptionProvider()
-        }
+        switch settings.speechInputProviderKind {
+        case .appleSpeech:
+            return AppleSpeechTranscriptionProvider(languageCode: languageCode)
 
-        if preferredProvider == .assemblyAI {
-            if assemblyAIProvider.isConfigured {
-                return assemblyAIProvider
+        case .assemblyAI:
+            guard let assemblyAIAPIKey = KeychainStore.readSecret(forAccount: KeychainAccounts.assemblyAIAPIKey),
+                  !assemblyAIAPIKey.isEmpty else {
+                print("⚠️ Transcription: AssemblyAI selected but no key saved, using Apple Speech")
+                return AppleSpeechTranscriptionProvider(languageCode: languageCode)
             }
+            return AssemblyAIStreamingTranscriptionProvider(
+                temporaryTokenSource: .directAPIKey(assemblyAIAPIKey),
+                speechModelIdentifier: settings.assemblyAISpeechModel,
+                languageCode: languageCode
+            )
 
-            print("⚠️ Transcription: AssemblyAI preferred but not configured, falling back")
-
-            if openAIProvider.isConfigured {
-                print("⚠️ Transcription: using OpenAI as fallback")
-                return openAIProvider
+        case .clickyWorker:
+            guard let tokenEndpointURL = AIProviderCatalog.joinURL(
+                baseURLString: settings.clickyWorkerBaseURL,
+                path: "/transcribe-token"
+            ) else {
+                print("⚠️ Transcription: Clicky Worker selected but no Worker URL set, using Apple Speech")
+                return AppleSpeechTranscriptionProvider(languageCode: languageCode)
             }
+            return AssemblyAIStreamingTranscriptionProvider(
+                temporaryTokenSource: .clickyWorker(
+                    tokenEndpointURL: tokenEndpointURL,
+                    accessToken: settings.clickyWorkerAccessToken
+                ),
+                speechModelIdentifier: settings.assemblyAISpeechModel,
+                languageCode: languageCode
+            )
 
-            print("⚠️ Transcription: using Apple Speech as fallback")
-            return AppleSpeechTranscriptionProvider()
-        }
-
-        if preferredProvider == .openAI {
-            if openAIProvider.isConfigured {
-                return openAIProvider
+        case .openAICompatible:
+            let savedTranscriptionKey = KeychainStore.readSecret(forAccount: KeychainAccounts.openAITranscriptionAPIKey)
+            // Reuse the chat key when the user's chat provider is OpenAI and no separate key was saved.
+            let effectiveTranscriptionKey = savedTranscriptionKey
+                ?? (settings.voiceProviderPresetID == "openai" ? settings.apiKey(forPresetID: "openai") : nil)
+            let provider = OpenAIAudioTranscriptionProvider(
+                apiKey: effectiveTranscriptionKey,
+                baseURL: settings.openAITranscriptionBaseURL,
+                modelName: settings.openAITranscriptionModel,
+                languageCode: languageCode
+            )
+            guard provider.isConfigured else {
+                return AppleSpeechTranscriptionProvider(languageCode: languageCode)
             }
-
-            print("⚠️ Transcription: OpenAI preferred but not configured, falling back")
-
-            if assemblyAIProvider.isConfigured {
-                print("⚠️ Transcription: using AssemblyAI as fallback")
-                return assemblyAIProvider
-            }
-
-            print("⚠️ Transcription: using Apple Speech as fallback")
-            return AppleSpeechTranscriptionProvider()
+            return provider
         }
-
-        if assemblyAIProvider.isConfigured {
-            return assemblyAIProvider
-        }
-
-        if openAIProvider.isConfigured {
-            return openAIProvider
-        }
-
-        return AppleSpeechTranscriptionProvider()
     }
 }

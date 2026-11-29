@@ -17,20 +17,36 @@ struct OpenAIAudioTranscriptionProviderError: LocalizedError {
 }
 
 final class OpenAIAudioTranscriptionProvider: BuddyTranscriptionProvider {
-    private let apiKey = AppBundleConfiguration.stringValue(forKey: "OpenAIAPIKey")
-    private let modelName = AppBundleConfiguration.stringValue(forKey: "OpenAITranscriptionModel")
-        ?? "gpt-4o-transcribe"
+    private let apiKey: String?
+    private let transcriptionURL: URL?
+    private let modelName: String
+    /// nil lets the server auto-detect the spoken language.
+    private let languageCode: String?
 
-    let displayName = "OpenAI"
+    let displayName: String
     let requiresSpeechRecognitionPermission = false
 
+    /// - Parameters:
+    ///   - baseURL: any OpenAI-compatible base URL ending in /v1 (OpenAI, Groq, a local Whisper server…)
+    init(apiKey: String?, baseURL: String, modelName: String, languageCode: String?) {
+        let trimmedAPIKey = apiKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.apiKey = (trimmedAPIKey?.isEmpty ?? true) ? nil : trimmedAPIKey
+        let resolvedTranscriptionURL = AIProviderCatalog.joinURL(baseURLString: baseURL, path: "/audio/transcriptions")
+        self.transcriptionURL = resolvedTranscriptionURL
+        let trimmedModelName = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.modelName = trimmedModelName.isEmpty ? "gpt-transcribe" : trimmedModelName
+        self.languageCode = languageCode
+        let isOfficialOpenAIHost = resolvedTranscriptionURL?.host?.lowercased().hasSuffix("openai.com") ?? false
+        self.displayName = isOfficialOpenAIHost ? "OpenAI" : "OpenAI-compatible (\(resolvedTranscriptionURL?.host ?? "custom"))"
+    }
+
     var isConfigured: Bool {
-        apiKey != nil
+        transcriptionURL != nil
     }
 
     var unavailableExplanation: String? {
         guard !isConfigured else { return nil }
-        return "OpenAI transcription is not configured. Add OpenAIAPIKey to Info.plist."
+        return "Speech recognition URL is not set. Open Clicky Settings → Voice Input."
     }
 
     func startStreamingSession(
@@ -39,15 +55,17 @@ final class OpenAIAudioTranscriptionProvider: BuddyTranscriptionProvider {
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
     ) async throws -> any BuddyStreamingTranscriptionSession {
-        guard let apiKey else {
+        guard let transcriptionURL else {
             throw OpenAIAudioTranscriptionProviderError(
-                message: unavailableExplanation ?? "OpenAI transcription is not configured."
+                message: unavailableExplanation ?? "Speech recognition is not configured."
             )
         }
 
         return OpenAIAudioTranscriptionSession(
             apiKey: apiKey,
+            transcriptionURL: transcriptionURL,
             modelName: modelName,
+            languageCode: languageCode,
             keyterms: keyterms,
             onTranscriptUpdate: onTranscriptUpdate,
             onFinalTranscriptReady: onFinalTranscriptReady,
@@ -63,11 +81,12 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
         let text: String
     }
 
-    private static let transcriptionURL = URL(string: "https://api.openai.com/v1/audio/transcriptions")!
     private static let targetSampleRate = 16_000
 
-    private let apiKey: String
+    private let apiKey: String?
+    private let transcriptionURL: URL
     private let modelName: String
+    private let languageCode: String?
     private let keyterms: [String]
     private let onTranscriptUpdate: (String) -> Void
     private let onFinalTranscriptReady: (String) -> Void
@@ -86,15 +105,19 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
     private var transcriptionUploadTask: Task<Void, Never>?
 
     init(
-        apiKey: String,
+        apiKey: String?,
+        transcriptionURL: URL,
         modelName: String,
+        languageCode: String?,
         keyterms: [String],
         onTranscriptUpdate: @escaping (String) -> Void,
         onFinalTranscriptReady: @escaping (String) -> Void,
         onError: @escaping (Error) -> Void
     ) {
         self.apiKey = apiKey
+        self.transcriptionURL = transcriptionURL
         self.modelName = modelName
+        self.languageCode = languageCode
         self.keyterms = keyterms
         self.onTranscriptUpdate = onTranscriptUpdate
         self.onFinalTranscriptReady = onFinalTranscriptReady
@@ -103,7 +126,9 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
         let urlSessionConfiguration = URLSessionConfiguration.default
         urlSessionConfiguration.timeoutIntervalForRequest = 45
         urlSessionConfiguration.timeoutIntervalForResource = 90
+        #if os(macOS)
         urlSessionConfiguration.waitsForConnectivity = true
+        #endif
         self.urlSession = URLSession(configuration: urlSessionConfiguration)
     }
 
@@ -176,9 +201,11 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
 
     private func requestTranscription(for wavAudioData: Data) async throws -> String {
         let multipartBoundary = "Boundary-\(UUID().uuidString)"
-        var request = URLRequest(url: Self.transcriptionURL)
+        var request = URLRequest(url: transcriptionURL)
         request.httpMethod = "POST"
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if let apiKey {
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        }
         request.setValue("multipart/form-data; boundary=\(multipartBoundary)", forHTTPHeaderField: "Content-Type")
 
         let requestBodyData = makeMultipartRequestBody(
@@ -232,11 +259,13 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
             value: modelName,
             usingBoundary: boundary
         )
-        requestBodyData.appendMultipartFormField(
-            named: "language",
-            value: "en",
-            usingBoundary: boundary
-        )
+        if let languageCode {
+            requestBodyData.appendMultipartFormField(
+                named: "language",
+                value: languageCode,
+                usingBoundary: boundary
+            )
+        }
         requestBodyData.appendMultipartFormField(
             named: "response_format",
             value: "json",
@@ -271,7 +300,7 @@ private final class OpenAIAudioTranscriptionSession: BuddyStreamingTranscription
         guard !normalizedKeyterms.isEmpty else { return nil }
 
         return """
-        This is a short push-to-talk transcript for a coding and product app. Expect product names, technical terms, and app-specific vocabulary such as: \(normalizedKeyterms.joined(separator: ", ")).
+        This is a short push-to-talk voice request to a computer assistant. Expect app names, product names, technical terms, and app-specific vocabulary such as: \(normalizedKeyterms.joined(separator: ", ")).
         """
     }
 

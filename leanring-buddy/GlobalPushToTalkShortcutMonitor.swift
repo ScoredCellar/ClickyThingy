@@ -2,9 +2,11 @@
 //  GlobalPushToTalkShortcutMonitor.swift
 //  leanring-buddy
 //
-//  Captures push-to-talk keyboard shortcuts while makesomething is running in the
-//  background. Uses a listen-only CGEvent tap so modifier-only shortcuts like
-//  ctrl + option behave more like a real system-wide voice tool.
+//  Captures Clicky's global hotkeys while the app runs in the background:
+//  push-to-talk, dictation, the double-tap that opens the text box, and
+//  Escape. Uses a listen-only CGEvent tap so modifier-only shortcuts like
+//  ctrl + option behave like a real system-wide voice tool. The actual
+//  recognition logic lives in ClickyHotkeyRecognizer (ClickyHotkeys.swift).
 //
 
 import AppKit
@@ -13,7 +15,10 @@ import CoreGraphics
 import Foundation
 
 final class GlobalPushToTalkShortcutMonitor: ObservableObject {
-    let shortcutTransitionPublisher = PassthroughSubject<BuddyPushToTalkShortcut.ShortcutTransition, Never>()
+    /// Every recognized hotkey action (push-to-talk, dictation, text box, escape).
+    let hotkeyEventPublisher = PassthroughSubject<ClickyHotkeyEvent, Never>()
+
+    private let hotkeyRecognizer = ClickyHotkeyRecognizer(configuration: ClickySettings.shared.hotkeyConfiguration)
 
     private var globalEventTap: CFMachPort?
     private var globalEventTapRunLoopSource: CFRunLoopSource?
@@ -108,23 +113,37 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
             return Unmanaged.passUnretained(event)
         }
 
-        let eventKeyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-        let shortcutTransition = BuddyPushToTalkShortcut.shortcutTransition(
-            for: eventType,
-            keyCode: eventKeyCode,
-            modifierFlagsRawValue: event.flags.rawValue,
-            wasShortcutPreviouslyPressed: isShortcutCurrentlyPressed
-        )
+        // Pick up hotkey changes from Settings immediately.
+        hotkeyRecognizer.configuration = ClickySettings.shared.hotkeyConfiguration
 
-        switch shortcutTransition {
-        case .none:
-            break
-        case .pressed:
-            isShortcutCurrentlyPressed = true
-            shortcutTransitionPublisher.send(.pressed)
-        case .released:
-            isShortcutCurrentlyPressed = false
-            shortcutTransitionPublisher.send(.released)
+        let eventTimestamp = ProcessInfo.processInfo.systemUptime
+        let recognizedHotkeyEvents: [ClickyHotkeyEvent]
+        switch eventType {
+        case .flagsChanged:
+            recognizedHotkeyEvents = hotkeyRecognizer.handleModifierFlagsChanged(
+                modifierFlagsRawValue: event.flags.rawValue,
+                timestamp: eventTimestamp
+            )
+        case .keyDown:
+            recognizedHotkeyEvents = hotkeyRecognizer.handleKeyDown(
+                keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
+                modifierFlagsRawValue: event.flags.rawValue,
+                timestamp: eventTimestamp
+            )
+        default:
+            recognizedHotkeyEvents = []
+        }
+
+        for recognizedHotkeyEvent in recognizedHotkeyEvents {
+            switch recognizedHotkeyEvent {
+            case .pushToTalkPressed:
+                isShortcutCurrentlyPressed = true
+            case .pushToTalkReleased:
+                isShortcutCurrentlyPressed = false
+            default:
+                break
+            }
+            hotkeyEventPublisher.send(recognizedHotkeyEvent)
         }
 
         return Unmanaged.passUnretained(event)

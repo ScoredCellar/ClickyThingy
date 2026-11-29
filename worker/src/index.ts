@@ -5,8 +5,13 @@
  * ships with raw API keys. Keys are stored as Cloudflare secrets.
  *
  * Routes:
- *   POST /chat  → Anthropic Messages API (streaming)
- *   POST /tts   → ElevenLabs TTS API
+ *   POST /chat              → Anthropic Messages API (streaming)
+ *   POST /tts               → ElevenLabs TTS API
+ *   POST /transcribe-token  → short-lived AssemblyAI streaming token
+ *
+ * Optional: set a CLICKY_ACCESS_TOKEN secret and the same token in the app
+ * (Settings → Clicky Worker). Requests without the matching X-Clicky-Token
+ * header are rejected, so nobody who finds the URL can spend your credits.
  */
 
 interface Env {
@@ -14,6 +19,7 @@ interface Env {
   ELEVENLABS_API_KEY: string;
   ELEVENLABS_VOICE_ID: string;
   ASSEMBLYAI_API_KEY: string;
+  CLICKY_ACCESS_TOKEN?: string;
 }
 
 export default {
@@ -22,6 +28,13 @@ export default {
 
     if (request.method !== "POST") {
       return new Response("Method not allowed", { status: 405 });
+    }
+
+    if (env.CLICKY_ACCESS_TOKEN && request.headers.get("X-Clicky-Token") !== env.CLICKY_ACCESS_TOKEN) {
+      return new Response(JSON.stringify({ error: "Missing or wrong X-Clicky-Token" }), {
+        status: 401,
+        headers: { "content-type": "application/json" },
+      });
     }
 
     try {

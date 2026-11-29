@@ -27,7 +27,14 @@ enum CompanionScreenCaptureUtility {
     /// Captures all connected displays as JPEG data, labeling each with
     /// whether the user's cursor is on that screen. This gives the AI
     /// full context across multiple monitors.
-    static func captureAllScreensAsJPEG() async throws -> [CompanionScreenCapture] {
+    ///
+    /// `userSketchStrokes` are red marks the user drew on screen (global AppKit
+    /// coordinates) while holding push-to-talk. They're painted into the
+    /// screenshot so the model can see what the user circled or pointed at.
+    static func captureAllScreensAsJPEG(
+        userSketchStrokes: [[CGPoint]] = [],
+        maximumPixelDimension: Int = 1280
+    ) async throws -> [CompanionScreenCapture] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
         guard !content.displays.isEmpty else {
@@ -81,7 +88,7 @@ enum CompanionScreenCaptureUtility {
             let filter = SCContentFilter(display: display, excludingWindows: ownAppWindows)
 
             let configuration = SCStreamConfiguration()
-            let maxDimension = 1280
+            let maxDimension = maximumPixelDimension
             let aspectRatio = CGFloat(display.width) / CGFloat(display.height)
             if display.width >= display.height {
                 configuration.width = maxDimension
@@ -91,9 +98,15 @@ enum CompanionScreenCaptureUtility {
                 configuration.width = Int(CGFloat(maxDimension) * aspectRatio)
             }
 
-            let cgImage = try await SCScreenshotManager.captureImage(
+            let capturedCGImage = try await SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: configuration
+            )
+
+            let cgImage = compositeUserSketchStrokes(
+                userSketchStrokes,
+                onto: capturedCGImage,
+                displayFrame: displayFrame
             )
 
             guard let jpegData = NSBitmapImageRep(cgImage: cgImage)
@@ -128,5 +141,119 @@ enum CompanionScreenCaptureUtility {
         }
 
         return capturedScreens
+    }
+
+    /// Paints the user's sketch strokes onto a screenshot in bright red.
+    /// Returns the original image untouched when there's nothing to draw.
+    private static func compositeUserSketchStrokes(
+        _ userSketchStrokes: [[CGPoint]],
+        onto screenshotImage: CGImage,
+        displayFrame: CGRect
+    ) -> CGImage {
+        let strokesOnThisDisplay = userSketchStrokes.filter { sketchStroke in
+            sketchStroke.contains { displayFrame.insetBy(dx: -20, dy: -20).contains($0) }
+        }
+        guard !strokesOnThisDisplay.isEmpty else { return screenshotImage }
+
+        let imageWidth = screenshotImage.width
+        let imageHeight = screenshotImage.height
+        guard let drawingContext = CGContext(
+            data: nil,
+            width: imageWidth,
+            height: imageHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return screenshotImage
+        }
+
+        drawingContext.draw(screenshotImage, in: CGRect(x: 0, y: 0, width: imageWidth, height: imageHeight))
+
+        // Screenshot pixels per display point.
+        let horizontalScale = CGFloat(imageWidth) / displayFrame.width
+        let verticalScale = CGFloat(imageHeight) / displayFrame.height
+
+        drawingContext.setStrokeColor(CGColor(red: 1.0, green: 0.2, blue: 0.2, alpha: 0.95))
+        drawingContext.setLineWidth(max(3, 4 * horizontalScale))
+        drawingContext.setLineCap(.round)
+        drawingContext.setLineJoin(.round)
+
+        for sketchStroke in strokesOnThisDisplay {
+            // Global AppKit points and CGContext both use a bottom-left origin,
+            // so only the display offset and the scale need converting.
+            let imagePoints = sketchStroke.map { globalPoint in
+                CGPoint(
+                    x: (globalPoint.x - displayFrame.minX) * horizontalScale,
+                    y: (globalPoint.y - displayFrame.minY) * verticalScale
+                )
+            }
+            guard let firstImagePoint = imagePoints.first else { continue }
+            drawingContext.beginPath()
+            drawingContext.move(to: firstImagePoint)
+            for nextImagePoint in imagePoints.dropFirst() {
+                drawingContext.addLine(to: nextImagePoint)
+            }
+            drawingContext.strokePath()
+        }
+
+        return drawingContext.makeImage() ?? screenshotImage
+    }
+}
+
+// MARK: - Screenshot ⇄ Screen Coordinates
+
+extension CompanionScreenCaptureUtility {
+    /// Picks the capture a model referred to by its 1-based screen number,
+    /// falling back to the screen the cursor is on.
+    static func targetScreenCapture(
+        forScreenNumber screenNumber: Int?,
+        in screenCaptures: [CompanionScreenCapture]
+    ) -> CompanionScreenCapture? {
+        if let screenNumber, screenNumber >= 1, screenNumber <= screenCaptures.count {
+            return screenCaptures[screenNumber - 1]
+        }
+        return screenCaptures.first(where: { $0.isCursorScreen }) ?? screenCaptures.first
+    }
+
+    /// Converts a point in screenshot pixels (top-left origin) into global
+    /// AppKit coordinates (bottom-left origin) on the matching display.
+    static func convertScreenshotPointToGlobalPoint(
+        screenshotX: Double,
+        screenshotY: Double,
+        screenCapture: CompanionScreenCapture
+    ) -> CGPoint {
+        let screenshotWidth = CGFloat(screenCapture.screenshotWidthInPixels)
+        let screenshotHeight = CGFloat(screenCapture.screenshotHeightInPixels)
+        let displayWidth = CGFloat(screenCapture.displayWidthInPoints)
+        let displayHeight = CGFloat(screenCapture.displayHeightInPoints)
+        let displayFrame = screenCapture.displayFrame
+
+        let clampedX = max(0, min(CGFloat(screenshotX), screenshotWidth))
+        let clampedY = max(0, min(CGFloat(screenshotY), screenshotHeight))
+
+        let displayLocalX = clampedX * (displayWidth / screenshotWidth)
+        let displayLocalY = clampedY * (displayHeight / screenshotHeight)
+        let appKitLocalY = displayHeight - displayLocalY
+
+        return CGPoint(x: displayLocalX + displayFrame.origin.x, y: appKitLocalY + displayFrame.origin.y)
+    }
+
+    /// Converts a length in screenshot pixels (like a circle radius) into display points.
+    static func convertScreenshotLengthToPoints(_ screenshotLength: Double, screenCapture: CompanionScreenCapture) -> CGFloat {
+        let horizontalScale = CGFloat(screenCapture.displayWidthInPoints) / CGFloat(max(screenCapture.screenshotWidthInPixels, 1))
+        return CGFloat(screenshotLength) * horizontalScale
+    }
+
+    /// Labels sent alongside each screenshot so the model knows the coordinate space.
+    static func makeLabeledImageAttachments(from screenCaptures: [CompanionScreenCapture]) -> [AIImageAttachment] {
+        screenCaptures.map { screenCapture in
+            AIImageAttachment(
+                imageData: screenCapture.imageData,
+                mediaType: "image/jpeg",
+                label: "\(screenCapture.label) (image dimensions: \(screenCapture.screenshotWidthInPixels)x\(screenCapture.screenshotHeightInPixels) pixels)"
+            )
+        }
     }
 }
