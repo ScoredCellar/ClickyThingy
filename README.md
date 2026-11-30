@@ -27,10 +27,12 @@ Not included (they can't come from a repo): Windows (the Mac app is native Swift
 
 ## Setup (about 5 minutes)
 
-1. Open `leanring-buddy.xcodeproj` in Xcode 26 or newer (the project uses Swift's default-MainActor setting), choose your signing team under Signing & Capabilities, and press **Cmd + R**.
-2. Click the menu bar icon, grant Microphone, Accessibility, Screen Recording and Screen Content, then press **Start**.
-3. In the Clicky window → **Settings → AI model**, pick a provider, paste your API key, press **Fetch models** / **Test connection**. For agents, a stronger model (e.g. Claude Opus) works best.
-4. Optional: pick a voice and speech recognition provider (the free Mac options work out of the box), add a Brave Search key for agents, and add connectors.
+1. Install Xcode from the Mac App Store (version 26 or newer). In Xcode → Settings → Accounts, add your Apple ID (a free one works).
+2. Open `leanring-buddy.xcodeproj`, click the blue **leanring-buddy** project at the top of the left sidebar → **leanring-buddy** target → **Signing & Capabilities**, and pick your "(Personal Team)" in the Team menu. Wait for the packages to finish downloading, then press **Cmd + R**.
+3. To keep it installed: Product → Show Build Folder in Finder → Products → Debug, and drag **Clicky** into Applications. Quit the copy Xcode started and open the one in Applications. It adds itself to your login items.
+4. Click the menu bar icon, grant Microphone, Accessibility, Screen Recording and Screen Content, then press **Start**.
+5. In the Clicky window → **Settings → AI model**, pick a provider, paste your API key, press **Fetch models** / **Test connection**. For agents, a stronger model (e.g. Claude Opus) works best.
+6. Optional: pick a voice and speech recognition provider (the free Mac options work out of the box), add a Brave Search key for agents, and add connectors.
 
 Using a local model: install Ollama, `ollama pull` a vision-capable model, choose **Ollama (local, free)**, press **Fetch models**, and pick it.
 
