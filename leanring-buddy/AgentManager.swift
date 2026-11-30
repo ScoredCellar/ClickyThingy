@@ -1115,7 +1115,7 @@ nonisolated struct ShellCommandOutcome {
 /// Runs a command through the user's login shell without blocking the main
 /// thread, reading output as it arrives so large outputs can't deadlock.
 nonisolated enum ShellCommandRunner {
-    private final class OutputCollector: @unchecked Sendable {
+    private nonisolated final class OutputCollector: @unchecked Sendable {
         private let collectorLock = NSLock()
         private var collectedData = Data()
 
@@ -1135,7 +1135,7 @@ nonisolated enum ShellCommandRunner {
     }
 
     /// Set from the timeout timer's queue and read from the termination handler's queue.
-    private final class TimeoutFlag: @unchecked Sendable {
+    private nonisolated final class TimeoutFlag: @unchecked Sendable {
         private let flagLock = NSLock()
         private var hasTimedOutValue = false
 
