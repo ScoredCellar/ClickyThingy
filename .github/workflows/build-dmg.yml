@@ -1,14 +1,27 @@
-# Builds Clicky on a GitHub-hosted Mac and publishes Clicky.dmg as a
-# downloadable artifact on every push (or when run by hand from the
-# Actions tab). The app is ad-hoc signed, not notarized, so macOS asks you
-# to approve it once: System Settings → Privacy & Security → Open Anyway.
+# Builds Clicky on a GitHub-hosted Mac on every push to main (or when run by
+# hand from the Actions tab).
+#
+# • Success: Clicky.dmg is published as the latest GitHub Release, so it can
+#   be downloaded from …/releases/latest/download/Clicky.dmg without logging in.
+# • Failure: the compiler errors are pushed to the `build-logs` branch, so they
+#   can be read with plain git (workflow logs need a logged-in GitHub account).
+#
+# The app is ad-hoc signed, not notarized, so macOS asks you to approve it
+# once: System Settings → Privacy & Security → Open Anyway.
 
 name: Build Clicky DMG
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-dmg-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -19,11 +32,8 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v4
 
-      - name: Use the newest Xcode 26 or later
-        run: |
-          newest_xcode_path=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
-          sudo xcode-select --switch "$newest_xcode_path"
-          xcodebuild -version
+      - name: Show the Xcode version
+        run: xcodebuild -version
 
       - name: Build Clicky.app
         run: |
@@ -42,36 +52,48 @@ jobs:
             ENABLE_HARDENED_RUNTIME=NO \
             build 2>&1 | tee build.log
 
-      - name: Collect compiler errors
-        if: failure()
-        run: |
-          grep -E "error:|warning: .*will be an error" build.log | sort -u | head -200 > build-errors.txt || true
-          cat build-errors.txt
-
-      - name: Upload the build log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: |
-            build.log
-            build-errors.txt
-          if-no-files-found: ignore
-
       - name: Package Clicky.dmg
         run: |
+          set -e
           app_path=build/Build/Products/Release/Clicky.app
           # Re-sign the whole bundle (including the Sparkle and PostHog
-          # frameworks) ad-hoc so it launches on any Apple Silicon or Intel Mac.
-          codesign --force --deep --sign - --entitlements leanring-buddy/leanring-buddy.entitlements "$app_path"
-          codesign --verify --deep --strict "$app_path"
+          # frameworks) ad-hoc so it launches on any Mac.
+          codesign --force --deep --sign - --entitlements leanring-buddy/leanring-buddy.entitlements "$app_path" 2>&1 | tee -a build.log
+          codesign --verify --deep --strict "$app_path" 2>&1 | tee -a build.log
           mkdir dmg_contents
           cp -R "$app_path" dmg_contents/
           ln -s /Applications dmg_contents/Applications
-          hdiutil create -volname "Clicky" -srcfolder dmg_contents -ov -format UDZO Clicky.dmg
+          hdiutil create -volname "Clicky" -srcfolder dmg_contents -ov -format UDZO Clicky.dmg 2>&1 | tee -a build.log
 
-      - name: Upload Clicky.dmg
-        uses: actions/upload-artifact@v4
-        with:
-          name: Clicky-dmg
-          path: Clicky.dmg
+      - name: Publish Clicky.dmg as the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "build-${GITHUB_RUN_NUMBER}" Clicky.dmg \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Clicky (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Open Clicky.dmg and drag Clicky into Applications. The first time you open it, macOS will say it can't verify the app: go to System Settings → Privacy & Security and click Open Anyway." \
+            --latest
+
+      - name: Publish build errors to the build-logs branch
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs"
+          cd "$RUNNER_TEMP/logs"
+          if [ -f "$GITHUB_WORKSPACE/build.log" ]; then
+            grep -E "error:" "$GITHUB_WORKSPACE/build.log" | sed "s#$GITHUB_WORKSPACE/##g" | sort -u | head -400 > build-errors.txt || true
+            grep -E -A3 ": error:" "$GITHUB_WORKSPACE/build.log" | sed "s#$GITHUB_WORKSPACE/##g" | head -1500 > build-errors-with-context.txt || true
+            tail -n 400 "$GITHUB_WORKSPACE/build.log" | sed "s#$GITHUB_WORKSPACE/##g" > build-tail.log
+          else
+            echo "The build failed before xcodebuild produced a log." > build-tail.log
+          fi
+          echo "$GITHUB_SHA" > commit.txt
+          git init -q -b build-logs
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Build errors for ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" build-logs

@@ -109,7 +109,7 @@ open leanring-buddy.xcodeproj
 
 **Do NOT run `xcodebuild` from the terminal** — it invalidates TCC (Transparency, Consent, and Control) permissions and the app will need to re-request screen recording, accessibility, etc.
 
-**Cloud builds**: `.github/workflows/build-dmg.yml` builds on a GitHub-hosted Mac (`macos-26`) on every push, ad-hoc signs the app, and uploads `Clicky.dmg` plus `build-log` as workflow artifacts. It runs on GitHub's machine, so the TCC warning above doesn't apply. The shared scheme lives in `leanring-buddy.xcodeproj/xcshareddata/xcschemes/`.
+**Cloud builds**: `.github/workflows/build-dmg.yml` builds on a GitHub-hosted Mac (`macos-26`) on every push to main and ad-hoc signs the app. On success it publishes `Clicky.dmg` as the latest GitHub Release; on failure it force-pushes the compiler errors to the `build-logs` branch (readable with `git fetch origin build-logs`). It runs on GitHub's machine, so the TCC warning above doesn't apply. The shared scheme lives in `leanring-buddy.xcodeproj/xcshareddata/xcschemes/`.
 
 ## Cloudflare Worker
 
