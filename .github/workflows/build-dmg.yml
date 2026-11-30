@@ -1,0 +1,77 @@
+# Builds Clicky on a GitHub-hosted Mac and publishes Clicky.dmg as a
+# downloadable artifact on every push (or when run by hand from the
+# Actions tab). The app is ad-hoc signed, not notarized, so macOS asks you
+# to approve it once: System Settings → Privacy & Security → Open Anyway.
+
+name: Build Clicky DMG
+
+on:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Use the newest Xcode 26 or later
+        run: |
+          newest_xcode_path=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select --switch "$newest_xcode_path"
+          xcodebuild -version
+
+      - name: Build Clicky.app
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project leanring-buddy.xcodeproj \
+            -scheme leanring-buddy \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGN_STYLE=Manual \
+            CODE_SIGN_IDENTITY="-" \
+            DEVELOPMENT_TEAM="" \
+            ENABLE_HARDENED_RUNTIME=NO \
+            build 2>&1 | tee build.log
+
+      - name: Collect compiler errors
+        if: failure()
+        run: |
+          grep -E "error:|warning: .*will be an error" build.log | sort -u | head -200 > build-errors.txt || true
+          cat build-errors.txt
+
+      - name: Upload the build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            build-errors.txt
+          if-no-files-found: ignore
+
+      - name: Package Clicky.dmg
+        run: |
+          app_path=build/Build/Products/Release/Clicky.app
+          # Re-sign the whole bundle (including the Sparkle and PostHog
+          # frameworks) ad-hoc so it launches on any Apple Silicon or Intel Mac.
+          codesign --force --deep --sign - --entitlements leanring-buddy/leanring-buddy.entitlements "$app_path"
+          codesign --verify --deep --strict "$app_path"
+          mkdir dmg_contents
+          cp -R "$app_path" dmg_contents/
+          ln -s /Applications dmg_contents/Applications
+          hdiutil create -volname "Clicky" -srcfolder dmg_contents -ov -format UDZO Clicky.dmg
+
+      - name: Upload Clicky.dmg
+        uses: actions/upload-artifact@v4
+        with:
+          name: Clicky-dmg
+          path: Clicky.dmg
