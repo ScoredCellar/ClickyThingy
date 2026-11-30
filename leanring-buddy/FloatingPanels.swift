@@ -23,8 +23,10 @@ final class ClickyKeyablePanel: NSPanel {
 }
 
 /// Lets the very first click on a non-key panel press a button instead of
-/// only focusing the panel.
-final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+/// only focusing the panel. Hosts an AnyView rather than being generic over
+/// the content type: the generic version crashes the Swift 6.3 optimizer in
+/// Release builds (EarlyPerfInliner on the subclass's deinit).
+final class FirstMouseHostingView: NSHostingView<AnyView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -107,7 +109,7 @@ final class TextInputPanelManager {
             onSubmit: { [weak self] in self?.submitCurrentDraft() },
             onCancel: { [weak self] in self?.hide() }
         )
-        let hostingView = FirstMouseHostingView(rootView: rootView)
+        let hostingView = FirstMouseHostingView(rootView: AnyView(rootView))
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = .clear
         panel.contentView = hostingView
@@ -318,7 +320,7 @@ final class FloatingPillsPanelManager {
     private func createPanel() {
         let panel = makeFloatingPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 60), canBecomeKey: false)
         let rootView = FloatingPillsView(viewModel: viewModel, onPillTapped: { [weak self] in self?.hide() })
-        let hostingView = FirstMouseHostingView(rootView: rootView)
+        let hostingView = FirstMouseHostingView(rootView: AnyView(rootView))
         hostingView.wantsLayer = true
         hostingView.layer?.backgroundColor = .clear
         panel.contentView = hostingView
